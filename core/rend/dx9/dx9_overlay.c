@@ -18,6 +18,7 @@
 */
 #include "dx9_overlay.h"
 #include "dx9context_lr.h"
+#include "libretro/lr_views.h"
 
 static IDirect3DTexture9 *vmus[4];
 static IDirect3DTexture9 *crosshairs[4];
@@ -47,13 +48,19 @@ void dx9_overlay_prepare(void)
 	for (i = 0; i < 4; i++)
 	{
 		vmu_screen_params_t *param = &vmu_screen_params[i];
-		/* a new picture from the game, if there is one */
-		const bool changed = vmu_lcd_refresh(i);
 		u8 pixels[VMU_SCREEN_HEIGHT * VMU_SCREEN_WIDTH * 4];
 		u8 *dst = pixels;
 		const u8 *src;
+		bool changed;
 
-		if (!param->vmu_screen_display || vmu_lcd_pixels(i) == NULL)
+		if (lr_views_active() || !param->vmu_screen_display)
+		{
+			dx9c_recycle(&vmus[i]);
+			continue;
+		}
+		/* a new picture from the game, if there is one */
+		changed = vmu_lcd_refresh(i);
+		if (vmu_lcd_pixels(i) == NULL)
 		{
 			dx9c_recycle(&vmus[i]);
 			continue;

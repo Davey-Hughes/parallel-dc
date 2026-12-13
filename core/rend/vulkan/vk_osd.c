@@ -20,6 +20,7 @@
 */
 #include <string.h>
 #include "vk_osd.h"
+#include "libretro/lr_views.h"
 
 void vk_osd_construct(vk_osd *o)
 {
@@ -90,10 +91,16 @@ void vk_osd_prepare(vk_osd *o, vk_cmd_pool *pool)
 		const u8 *src;
 		u8 *pixels, *dst;
 		int x, y;
-		/* a new picture from the game, if there is one */
-		const bool lcdChanged = vmu_lcd_refresh(i);
+		bool lcdChanged;
 
-		if (!param->vmu_screen_display || vmu_lcd_pixels(i) == NULL)
+		if (lr_views_active() || !param->vmu_screen_display)
+		{
+			hide(&o->vmu[i], &o->vmuShown[i]);
+			continue;
+		}
+		/* a new picture from the game, if there is one */
+		lcdChanged = vmu_lcd_refresh(i);
+		if (vmu_lcd_pixels(i) == NULL)
 		{
 			hide(&o->vmu[i], &o->vmuShown[i]);
 			continue;

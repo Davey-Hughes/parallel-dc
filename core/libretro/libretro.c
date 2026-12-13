@@ -81,6 +81,7 @@ void texcache_scratch_largest(void);
 #include "../hw/sh4/dyna/blockmanager.h"
 #include "lr_input.h"
 #include "lr_disk.h"
+#include "lr_views.h"
 #include "hw/maple/maple_cfg.h"
 #include "hw/maple/maple_if.h"
 #include "hw/maple/vmu_beep.h"
@@ -751,6 +752,8 @@ static void set_variable_visibility(void)
    struct retro_variable var;
    char key[256];
    unsigned i;
+   bool vmu_color_visible;
+   bool vmu_layout_visible;
 
 #ifdef HAVE_HDR_OUTPUT
    hdr_libretro_update_display(environ_cb);
@@ -843,22 +846,25 @@ static void set_variable_visibility(void)
    /* Show/hide VMU screen options */
    if (settings.System == DC_PLATFORM_DREAMCAST)
    {
-      option_display.visible = true;
+      vmu_color_visible = true;
       var.key = CORE_OPTION_NAME "_show_vmu_screen_settings";
 
       if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var)
           && var.value
           && !categoriesSupported)
          if (!strcmp(var.value, "disabled"))
-            option_display.visible = false;
+            vmu_color_visible = false;
    }
    else
-      option_display.visible = false;
+      vmu_color_visible = false;
+
+   vmu_layout_visible = vmu_color_visible && !lr_views_active();
 
    for (i = 0; i < 4; i++)
    {
       option_display.key = key;
 
+      option_display.visible = vmu_layout_visible;
       key[0] = '\0';
       snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_screen_display");
       environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
@@ -868,12 +874,16 @@ static void set_variable_visibility(void)
       key[0] = '\0';
       snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_screen_size_mult");
       environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+
+      option_display.visible = vmu_color_visible;
       key[0] = '\0';
       snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_pixel_on_color");
       environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
       key[0] = '\0';
       snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_pixel_off_color");
       environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+
+      option_display.visible = vmu_layout_visible;
       key[0] = '\0';
       snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_screen_opacity");
       environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
@@ -1905,6 +1915,8 @@ void retro_run (void)
    rend_warming = false;
    ran_since_context = true;
 #endif
+   if (lr_views_poll(environ_cb))
+      set_variable_visibility();
 #ifdef HAVE_HDR_OUTPUT
    /* the frontend's paper white, peak and panel, for this frame's encode
     * (on this thread, which renders, threaded rendering or not) */
@@ -2030,7 +2042,10 @@ void retro_run (void)
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) || defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_D3D9) || defined(HAVE_D3D12)
    {
       unsigned fw, fh;
+      const float frame_aspect = (wide_by_cheat || settings.rend.WideScreen)
+            ? (16.0f / 9.0f) : (4.0f / 3.0f);
       frame_size(&fw, &fh);
+      lr_views_present(environ_cb, fw, fh, frame_aspect);
       video_cb(is_dupe ? 0 : RETRO_HW_FRAME_BUFFER_VALID, fw, fh, 0);
    }
 #endif
@@ -3262,6 +3277,7 @@ void retro_unload_game(void)
          free(game_data);
       game_data = NULL;
       lr_disk_clear();
+      lr_views_reset();
       return;
    }
 #if defined(HAVE_VULKAN) || defined(HAVE_D3D12)
@@ -3327,6 +3343,7 @@ void retro_unload_game(void)
    /* The devices have handed over the last of what they had to save and
     * waited for it to be written: the writer's thread goes too. */
    save_writer_stop();
+   lr_views_reset();
 }
 
 
