@@ -32,8 +32,8 @@
  * for PROGRAM_DMA, with -DLIVE_CLIP for PROGRAM_CLIP, with -DLIVE_KEEP for
  * PROGRAM_KEEP, with -DLIVE_HEAVY for PROGRAM_HEAVY, with
  * -DLIVE_BLEND for PROGRAM_BLEND, with -DLIVE_ODD for PROGRAM_ODD, with
- * -DLIVE_RETEX for PROGRAM_RETEX, with -DLIVE_FADE=1 for PROGRAM_FADE and
- * with -DLIVE_FADE=2 for PROGRAM_FADE_NOT. */
+ * -DLIVE_RETEX for PROGRAM_RETEX, with -DLIVE_FADE=1 for PROGRAM_FADE,
+ * with -DLIVE_FADE=2 for PROGRAM_FADE_NOT and with -DLIVE_VMU for PROGRAM_VMU. */
 typedef unsigned int u32;
 typedef unsigned short u16;
 #define PVR(off) (*(volatile u32 *)(0xA05F8000 + (off)))
@@ -258,6 +258,41 @@ static void card_write_again(void)
    for (guard = 0; guard < 2000000 && (SB(0xC18) & 1); guard++)
       ;
 }
+
+#ifdef LIVE_VMU
+/* Write an asymmetric 48x32 pattern to port A slot 1's LCD (MFID_2_LCD):
+ * 4x4 ON block at top-left and 2x2+1 L at bottom-right after top-down flip. */
+static void write_vmu_lcd(void)
+{
+   volatile u32 *reply = (volatile u32 *)0xAC00E100;
+   volatile u32 *frame = (volatile u32 *)0xAC00E000;
+   volatile unsigned char *lcd = (volatile unsigned char *)&frame[5];
+   u32 guard, i;
+
+   for (guard = 0; guard < 2000000 && (SB(0xC18) & 1); guard++)
+      ;
+   reply[0] = 0x12345678;
+   frame[0] = 0x80000000 | 50;                         /* last frame, port A, 51 words */
+   frame[1] = 0x0C00E100;
+   frame[2] = 0x0C | (0x01 << 8) | (50 << 24);         /* block write, to A1 */
+   frame[3] = 0x04000000u;                             /* function: MFID_2_LCD */
+   frame[4] = 0;                                       /* pt/phase/block */
+   for (i = 0; i < 48; i++)
+      frame[5 + i] = 0xFFFFFFFFu;
+   for (i = 28; i < 32; i++)
+      lcd[6 * i + 5] = 0xF0;
+   lcd[6 * 0 + 0] = 0x3F;
+   lcd[6 * 1 + 0] = 0x3F;
+   lcd[6 * 2 + 0] = 0x7F;
+   SB(0xCE8) = 1;                                      /* SB_MMSEL */
+   SB(0xC10) = 0;                                      /* SB_MDTSEL */
+   SB(0xC14) = 1;                                      /* SB_MDEN */
+   SB(0xC04) = 0x0C00E000;
+   SB(0xC18) = 1;
+   for (guard = 0; guard < 2000000 && (SB(0xC18) & 1); guard++)
+      ;
+}
+#endif
 
 /* The SH4's own DMA controller, asked by the program for a transfer from
  * memory to memory (channel 1, which nothing on a Dreamcast uses). Sixteen
@@ -2405,6 +2440,10 @@ void cmain(void)
       }
       if (frame == 150)
          card_write_again();
+#ifdef LIVE_VMU
+      else if (frame == 30)
+         write_vmu_lcd();
+#endif
       else
          poll_controller();
       drive_watch();
