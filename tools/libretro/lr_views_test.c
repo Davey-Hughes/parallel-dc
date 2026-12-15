@@ -790,6 +790,7 @@ static int test_open_lend_across_refusal_left_out_and_status_churn(void)
       vmu_screen_params[i].vmu_screen_needs_update = false;
    set_views_calls = 0;
    mock_left_out = 0;
+   set_views_return = false;
    env_status = RETRO_VIDEO_VIEWS_STATUS_PRESENTS | RETRO_VIDEO_VIEWS_STATUS_SCREENS;
    TEST_ASSERT(lr_views_poll(fake_env), "dropping IMAGES reports transition");
    TEST_ASSERT(!lr_views_active(), "views became inactive");
@@ -800,6 +801,18 @@ static int test_open_lend_across_refusal_left_out_and_status_churn(void)
             "vmu_screen_needs_update restored on all 4 ports");
    TEST_ASSERT(mock_lent_ptr[0] == ptr3, "open lend preserved across IMAGES drop");
 
+   TEST_ASSERT(!lr_views_poll(fake_env), "clear retry is not a status transition");
+   TEST_ASSERT(set_views_calls == 2 && snap.views.num_views == 0,
+         "refused clear retried on the next inactive poll");
+   TEST_ASSERT(mock_held_serial[0] == 2, "refused clears keep the held image");
+
+   set_views_return = true;
+   TEST_ASSERT(!lr_views_poll(fake_env), "clear acceptance is not a status transition");
+   TEST_ASSERT(set_views_calls == 3 && mock_held_serial[0] == 0,
+         "accepted clear drops the held image");
+   TEST_ASSERT(!lr_views_poll(fake_env) && set_views_calls == 3,
+         "accepted clear stops retries");
+
    env_status = TEST_STATUS_ACTIVE;
    get_buffer_calls = 0;
    TEST_ASSERT(lr_views_poll(fake_env), "returning IMAGES reports transition");
@@ -809,6 +822,43 @@ static int test_open_lend_across_refusal_left_out_and_status_churn(void)
    TEST_ASSERT(snap.raw_image_data_ptr[0] == ptr3, "passes preserved open lend ptr3");
    TEST_ASSERT(mock_lent_ptr[0] == NULL, "preserved lend consumed");
    TEST_ASSERT(get_buffer_bad_args == 0 && mock_null_data_violations == 0, "mock invariants");
+   return 0;
+}
+
+static int test_status_recovery_after_refused_clear(void)
+{
+   reset_test_env();
+   env_status = TEST_STATUS_ACTIVE;
+   MapleDevices[0][0] = &fake_vmu_devs[0][0];
+   stub_has_pixels[0] = true;
+   TEST_ASSERT(lr_views_poll(fake_env), "activate");
+   lr_views_present(fake_env, 640, 480, 4.0f / 3.0f);
+
+   set_views_return = false;
+   env_status = 0;
+   TEST_ASSERT(lr_views_poll(fake_env) && !lr_views_active(), "deactivate");
+   TEST_ASSERT(set_views_calls == 2 && snap.views.num_views == 0,
+         "attempted clear after status loss");
+
+   env_status = TEST_STATUS_ACTIVE;
+   set_views_return = true;
+   get_buffer_calls = 0;
+   TEST_ASSERT(lr_views_poll(fake_env) && lr_views_active(), "reactivate");
+   TEST_ASSERT(set_views_calls == 2, "recovery skips the stale clear");
+   lr_views_present(fake_env, 640, 480, 4.0f / 3.0f);
+   TEST_ASSERT(get_buffer_calls == 0 && snap.has_image[0]
+         && snap.raw_image_data_ptr[0] == NULL && snap.images[0].serial == 1
+         && mock_null_data_violations == 0,
+         "recovery reuses the unchanged image held across the refused clear");
+
+   env_status = 0;
+   TEST_ASSERT(lr_views_poll(fake_env) && !lr_views_active(), "deactivate again");
+   env_status = TEST_STATUS_ACTIVE;
+   TEST_ASSERT(lr_views_poll(fake_env) && lr_views_active(), "reactivate after clear");
+   lr_views_present(fake_env, 640, 480, 4.0f / 3.0f);
+   TEST_ASSERT(get_buffer_calls == 1 && snap.raw_image_data_ptr[0] != NULL
+         && snap.images[0].serial == 1 && mock_null_data_violations == 0,
+         "recovery after an accepted clear uploads the unchanged image");
    return 0;
 }
 
@@ -929,7 +979,8 @@ int main(void)
       { "open_lend_across_refusal_left_out_and_status_churn",
         test_open_lend_across_refusal_left_out_and_status_churn },
       { "hotplug_absent_and_null_pixels", test_hotplug_absent_and_null_pixels },
-      { "zero_dims_and_reset", test_zero_dims_and_reset }
+      { "zero_dims_and_reset", test_zero_dims_and_reset },
+      { "status_recovery_after_refused_clear", test_status_recovery_after_refused_clear }
    };
    unsigned i;
    unsigned count = (unsigned)(sizeof(cases) / sizeof(cases[0]));

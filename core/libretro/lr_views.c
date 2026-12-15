@@ -197,24 +197,26 @@ bool lr_views_poll(retro_environment_t env)
       want_active = (status & LR_VIEWS_REQ_STATUS) == LR_VIEWS_REQ_STATUS;
 
    changed = (want_active != views.active);
-   if (changed)
+   views.active = want_active;
+   if (!want_active)
    {
-      views.active = want_active;
-      if (!views.active)
+      if (changed)
       {
          unsigned p;
-         if (views.map_sent && env != NULL)
-         {
-            struct retro_video_views clear_map;
-            memset(&clear_map, 0, sizeof(clear_map));
-            env(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &clear_map);
-            views.map_sent = false;
-         }
          for (p = 0; p < LR_VIEWS_VMU_COUNT; p++)
-         {
-            views.frontend_has_image[p] = false;
-            views.frontend_serial[p] = 0;
             vmu_screen_params[p].vmu_screen_needs_update = true;
+      }
+
+      /* A refused clear leaves the map and its images in effect. */
+      if (views.map_sent && env != NULL)
+      {
+         struct retro_video_views clear_map;
+         memset(&clear_map, 0, sizeof(clear_map));
+         if (env(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &clear_map))
+         {
+            views.map_sent = false;
+            memset(views.frontend_has_image, 0, sizeof(views.frontend_has_image));
+            memset(views.frontend_serial, 0, sizeof(views.frontend_serial));
          }
       }
    }

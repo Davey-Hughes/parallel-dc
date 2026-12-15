@@ -5,7 +5,8 @@ test 4 top_down_flip_and_padded_pitch 1fc666e2
 test 5 steady_state_and_runahead_republish e178e330
 test 6 pixel_and_colour_changes_bump_serial 417d60cc
 test 7 fallback_copy_and_bad_pitch a0ff917f
-test 8 open_lend_across_refusal_left_out_and_status_churn 7e153d87
-test 9 hotplug_absent_and_null_pixels d7ae79e4
-test 10 zero_dims_and_reset c1b5e5c8
-done c1b5e5c8
+test 8 open_lend_across_refusal_left_out_and_status_churn 90450f87
+test 9 hotplug_absent_and_null_pixels b1182be4
+test 10 zero_dims_and_reset 9e1657c8
+test 11 status_recovery_after_refused_clear 7c7f00cd
+done 7c7f00cd
