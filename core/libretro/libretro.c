@@ -519,6 +519,16 @@ static void wide_settings(bool option)
       settings.rend.WideScreen = 0;
 }
 
+/* A view describes the picture before the frontend rotates it. */
+static float frame_aspect(void)
+{
+   if (wide_by_cheat)
+      return 16.0 / 9.0;
+   if (settings.rend.WideScreen)
+      return 4.0 / 3.0 * settings.rend.WideScreenNum / settings.rend.WideScreenDen;
+   return 4.0 / 3.0;
+}
+
 /* Expansion RAM Enhancements' value, as patch_manager_memory() read it */
 static unsigned patch_xram_value;
 
@@ -2042,10 +2052,8 @@ void retro_run (void)
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) || defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_D3D9) || defined(HAVE_D3D12)
    {
       unsigned fw, fh;
-      const float frame_aspect = (wide_by_cheat || settings.rend.WideScreen)
-            ? (16.0f / 9.0f) : (4.0f / 3.0f);
       frame_size(&fw, &fh);
-      lr_views_present(environ_cb, fw, fh, frame_aspect);
+      lr_views_present(environ_cb, fw, fh, frame_aspect());
       video_cb(is_dupe ? 0 : RETRO_HW_FRAME_BUFFER_VALID, fw, fh, 0);
    }
 #endif
@@ -3550,18 +3558,14 @@ static void set_geometry(struct retro_game_geometry *geometry, int *width, int *
 
    *width  = 640 * internal_scale;
    *height = 480 * internal_scale;
-   if (wide_by_cheat)
-      geometry->aspect_ratio = 16.0 / 9.0;
-   else if (settings.rend.WideScreen)
+   geometry->aspect_ratio = frame_aspect();
+   if (!wide_by_cheat && settings.rend.WideScreen)
    {
       /* (a third wider for 16:9, three quarters for 21:9, five thirds
        * for 32:9: the game's 4:3 in the middle) */
       *width                 = (int)floor(*width * (double)settings.rend.WideScreenNum
             / settings.rend.WideScreenDen + 0.5);
-      geometry->aspect_ratio = 4.0 / 3.0 * settings.rend.WideScreenNum / settings.rend.WideScreenDen;
    }
-   else
-      geometry->aspect_ratio = 4.0 / 3.0;
    /* The frontend's temporal upscaler asks for the size to render at,
     * which is the picture's then; the aspect is the game's as ever, and
     * the upscaler's output is the frontend's viewport (rend/upscaler.h) */

@@ -391,6 +391,9 @@ static bool views_handle_set(const struct retro_video_views *v)
    if (!views_map_logged)
    {
       printf("views map frame=%d views=%u screens=%u\n", run_frame, v->num_views, v->num_screens);
+      if (getenv("HEADLESS_AV") && v->num_views && v->views)
+         printf("view %ux%u aspect %.4f\n", v->views[0].width,
+               v->views[0].height, v->views[0].aspect_ratio);
       views_map_logged = 1;
    }
    for (s = 1; s < 5; s++)

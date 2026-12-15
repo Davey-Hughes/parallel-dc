@@ -174,6 +174,13 @@ told()
       echo "visible_run: $DISC $*: told ${GOT:-nothing}, $WANT wanted"
       FAIL=1
    fi
+   # The game must keep its shape when the frontend also draws the VMUs.
+   VIEW=$(HEADLESS_DIR="$WORK/sys" HEADLESS_AV=1 HEADLESS_VIEWS=full LD_LIBRARY_PATH="$WORK" \
+      "$WORK/headless" "$CORE" "$WORK/test.gdi" 2 "$@" 2>/dev/null | sed -n 's/^view //p')
+   if [ "$VIEW" != "$WANT" ]; then
+      echo "visible_run: $DISC $*: view ${VIEW:-missing}, $WANT wanted"
+      FAIL=1
+   fi
 }
 # (a disc no title has: Ikaruga's Fast I/O Enhancements is not shown)
 shown patch_ika_fast_io 0
