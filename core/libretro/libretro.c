@@ -81,6 +81,7 @@ void texcache_scratch_largest(void);
 #include "../hw/sh4/dyna/blockmanager.h"
 #include "lr_input.h"
 #include "lr_disk.h"
+#include "lr_views.h"
 #include "hw/maple/maple_cfg.h"
 #include "hw/maple/maple_if.h"
 #include "hw/maple/vmu_beep.h"
@@ -518,6 +519,16 @@ static void wide_settings(bool option)
       settings.rend.WideScreen = 0;
 }
 
+/* A view describes the picture before the frontend rotates it. */
+static float frame_aspect(void)
+{
+   if (wide_by_cheat)
+      return 16.0 / 9.0;
+   if (settings.rend.WideScreen)
+      return 4.0 / 3.0 * settings.rend.WideScreenNum / settings.rend.WideScreenDen;
+   return 4.0 / 3.0;
+}
+
 /* Expansion RAM Enhancements' value, as patch_manager_memory() read it */
 static unsigned patch_xram_value;
 
@@ -751,6 +762,8 @@ static void set_variable_visibility(void)
    struct retro_variable var;
    char key[256];
    unsigned i;
+   bool vmu_color_visible;
+   bool vmu_layout_visible;
 
 #ifdef HAVE_HDR_OUTPUT
    hdr_libretro_update_display(environ_cb);
@@ -843,22 +856,25 @@ static void set_variable_visibility(void)
    /* Show/hide VMU screen options */
    if (settings.System == DC_PLATFORM_DREAMCAST)
    {
-      option_display.visible = true;
+      vmu_color_visible = true;
       var.key = CORE_OPTION_NAME "_show_vmu_screen_settings";
 
       if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var)
           && var.value
           && !categoriesSupported)
          if (!strcmp(var.value, "disabled"))
-            option_display.visible = false;
+            vmu_color_visible = false;
    }
    else
-      option_display.visible = false;
+      vmu_color_visible = false;
+
+   vmu_layout_visible = vmu_color_visible && !lr_views_active();
 
    for (i = 0; i < 4; i++)
    {
       option_display.key = key;
 
+      option_display.visible = vmu_layout_visible;
       key[0] = '\0';
       snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_screen_display");
       environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
@@ -868,12 +884,16 @@ static void set_variable_visibility(void)
       key[0] = '\0';
       snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_screen_size_mult");
       environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+
+      option_display.visible = vmu_color_visible;
       key[0] = '\0';
       snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_pixel_on_color");
       environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
       key[0] = '\0';
       snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_pixel_off_color");
       environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+
+      option_display.visible = vmu_layout_visible;
       key[0] = '\0';
       snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_screen_opacity");
       environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
@@ -1905,6 +1925,8 @@ void retro_run (void)
    rend_warming = false;
    ran_since_context = true;
 #endif
+   if (lr_views_poll(environ_cb))
+      set_variable_visibility();
 #ifdef HAVE_HDR_OUTPUT
    /* the frontend's paper white, peak and panel, for this frame's encode
     * (on this thread, which renders, threaded rendering or not) */
@@ -2031,6 +2053,7 @@ void retro_run (void)
    {
       unsigned fw, fh;
       frame_size(&fw, &fh);
+      lr_views_present(environ_cb, fw, fh, frame_aspect());
       video_cb(is_dupe ? 0 : RETRO_HW_FRAME_BUFFER_VALID, fw, fh, 0);
    }
 #endif
@@ -3262,6 +3285,7 @@ void retro_unload_game(void)
          free(game_data);
       game_data = NULL;
       lr_disk_clear();
+      lr_views_reset();
       return;
    }
 #if defined(HAVE_VULKAN) || defined(HAVE_D3D12)
@@ -3327,6 +3351,7 @@ void retro_unload_game(void)
    /* The devices have handed over the last of what they had to save and
     * waited for it to be written: the writer's thread goes too. */
    save_writer_stop();
+   lr_views_reset();
 }
 
 
@@ -3533,18 +3558,14 @@ static void set_geometry(struct retro_game_geometry *geometry, int *width, int *
 
    *width  = 640 * internal_scale;
    *height = 480 * internal_scale;
-   if (wide_by_cheat)
-      geometry->aspect_ratio = 16.0 / 9.0;
-   else if (settings.rend.WideScreen)
+   geometry->aspect_ratio = frame_aspect();
+   if (!wide_by_cheat && settings.rend.WideScreen)
    {
       /* (a third wider for 16:9, three quarters for 21:9, five thirds
        * for 32:9: the game's 4:3 in the middle) */
       *width                 = (int)floor(*width * (double)settings.rend.WideScreenNum
             / settings.rend.WideScreenDen + 0.5);
-      geometry->aspect_ratio = 4.0 / 3.0 * settings.rend.WideScreenNum / settings.rend.WideScreenDen;
    }
-   else
-      geometry->aspect_ratio = 4.0 / 3.0;
    /* The frontend's temporal upscaler asks for the size to render at,
     * which is the picture's then; the aspect is the game's as ever, and
     * the upscaler's output is the frontend's viewport (rend/upscaler.h) */

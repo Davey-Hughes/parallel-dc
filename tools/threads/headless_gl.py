@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the C source of a libGLESv2 whose every function does nothing.
+"""Writes the C source of a headless OpenGL stub.
 
 A core built for OpenGL ES calls gl* functions directly, so to run it
 without a GPU - see headless.c - it has to be given a library that has
@@ -85,13 +85,40 @@ void *GL_CC glMapBuffer(unsigned target, unsigned access) { return access == 0x8
 /* (into the core's own memory only: with a pixel pack buffer bound,
  * what is given is an offset into it, however large, and no pointer) */
 static unsigned pack_buffer;
-void GL_CC glBindBuffer(unsigned target, unsigned buffer) { if (target == 0x88EB /* GL_PIXEL_PACK_BUFFER */) pack_buffer = buffer; }
+static unsigned unpack_buffer;
+void GL_CC glBindBuffer(unsigned target, unsigned buffer)
+{
+   if (target == 0x88EB /* GL_PIXEL_PACK_BUFFER */)
+      pack_buffer = buffer;
+   else if (target == 0x88EC /* GL_PIXEL_UNPACK_BUFFER */)
+      unpack_buffer = buffer;
+}
 void GL_CC glReadPixels(int x, int y, int w, int h, unsigned format, unsigned type, void *pixels)
 {
    if (format == 0x1908 /* GL_RGBA */ && type == 0x1401 /* GL_UNSIGNED_BYTE */ && !pack_buffer && pixels && w > 0 && h > 0)
       memset(pixels, READ_BYTE, (size_t)w * (size_t)h * 4);
 }
 void GL_CC glGetBufferSubData(unsigned target, long offset, long size, void *data) { if (data && size > 0) memset(data, 0, (size_t)size); }
+void GL_CC glTexImage2D(unsigned target, int level, int internal, int w, int h,
+      int border, unsigned format, unsigned type, const void *pixels)
+{
+   const unsigned char *rgba = (const unsigned char *)pixels;
+   const unsigned char *background;
+   unsigned i, different = 0;
+
+   if (target != 0x0DE1 /* GL_TEXTURE_2D */ || level != 0 || w != 48 || h != 32
+         || format != 0x1908 /* GL_RGBA */ || type != 0x1401 /* GL_UNSIGNED_BYTE */
+         || unpack_buffer || !rgba || !getenv("HEADLESS_VMU_OVERLAY"))
+      return;
+
+   /* The test disc lights 21 pixels in the corners, leaving the center
+    * texel as the background regardless of orientation or colours. */
+   background = rgba + 4 * (16 * 48 + 24);
+   for (i = 0; i < 48 * 32; i++)
+      if (memcmp(background, rgba + 4 * i, 4) != 0)
+         different++;
+   fprintf(stderr, "headless GL: VMU upload (%u pixels differ from background)\n", different);
+}
 /* The vertices drawn since the library was loaded, for HEADLESS_DRAWN
  * (headless.c): what the core drew of a frame, with no picture */
 unsigned long headless_gl_drawn;
@@ -123,6 +150,7 @@ def main():
     special = {line.split('(')[0].split()[-1].lstrip('*')
                for line in SPECIAL.splitlines() if line and not line.startswith((' ', '{', '}', 'static', '/', '#'))}
     print('/* written by tools/threads/headless_gl.py */')
+    print('#include <stdio.h>')
     print('#include <stdlib.h>')
     print('#include <string.h>')
     print(SPECIAL)

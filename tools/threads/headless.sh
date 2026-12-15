@@ -197,7 +197,7 @@ for RUN_AS in legacy accurate "legacy wince" "legacy reset" "legacy swap" "legac
    TIMING=$1
    NAME=$TIMING
    FRAMES=300
-   unset HEADLESS_RESET HEADLESS_SWAP HEADLESS_SAVE HEADLESS_LOAD HEADLESS_OPTION HEADLESS_OPTION2 HEADLESS_SKIP HEADLESS_AHEAD
+   unset HEADLESS_RESET HEADLESS_SWAP HEADLESS_SAVE HEADLESS_LOAD HEADLESS_OPTION HEADLESS_OPTION2 HEADLESS_SKIP HEADLESS_AHEAD HEADLESS_VIEWS
    SIZE_TOLD=
    if [ "$2" = ahead ]; then
       NAME=$TIMING-ahead
@@ -699,5 +699,156 @@ for SET in "doa2m.zip - 30535442 yes" "doa2m.zip doa2a 32535442 yes" "doa2m.zip 
       echo "FAIL: $SET: the option was declared for a set it is not for: $(cat "$WORK/sets.out")" >&2
       exit 1
    fi
+done
+
+# Video views and VMU image screens (lr_views.c): the --vmu disc writes an
+# asymmetric 48x32 pattern to port A slot 1's LCD on frame 30. Under
+# HEADLESS_VIEWS=full the core reports the 5-screen map, lends padded (256-byte
+# pitch) buffers, flips rows top-down into XRGB8888, stays steady across
+# run-ahead reloads, reverts across state save/load, bumps serial when Pixel On
+# Color changes, and hides VMU layout options while keeping colour options
+# visible. The native overlay is enabled in both modes: full must suppress
+# its GL texture uploads, and no_images must upload the disc's LCD pattern
+# while emitting no map and leaving both layout and colour options visible.
+echo "== headless: video views and VMU image screens"
+WORK=$(cd "$WORK" && pwd)
+VMU_WORK=$(mktemp -d "$WORK/vmu.XXXXXX")
+python3 "$T/live_disc.py" "$VMU_WORK/vmu.gdi" --vmu
+FULL_LENDS=
+for VIEW_CASE in full full-ahead full-saveload full-color no_images; do
+   unset HEADLESS_RESET HEADLESS_SWAP HEADLESS_SAVE HEADLESS_LOAD HEADLESS_OPTION HEADLESS_OPTION2 HEADLESS_SKIP HEADLESS_AHEAD HEADLESS_VIEWS
+   VFRAMES=60
+   case "$VIEW_CASE" in
+      full)
+         HEADLESS_VIEWS=full
+         export HEADLESS_VIEWS
+         ;;
+      full-ahead)
+         HEADLESS_VIEWS=full
+         HEADLESS_AHEAD=40
+         export HEADLESS_VIEWS HEADLESS_AHEAD
+         ;;
+      full-saveload)
+         HEADLESS_VIEWS=full
+         HEADLESS_SAVE=20
+         HEADLESS_LOAD=50
+         export HEADLESS_VIEWS HEADLESS_SAVE HEADLESS_LOAD
+         ;;
+      full-color)
+         HEADLESS_VIEWS=full
+         HEADLESS_OPTION="45:reicast_vmu1_pixel_on_color=RED 11"
+         export HEADLESS_VIEWS HEADLESS_OPTION
+         ;;
+      no_images)
+         HEADLESS_VIEWS=no_images
+         export HEADLESS_VIEWS
+         ;;
+   esac
+   mkdir "$VMU_WORK/$VIEW_CASE"
+   (
+      # A relative save path works without translating a host path for Wine.
+      cd "$VMU_WORK/$VIEW_CASE" || exit 1
+      if [ -n "$WINDOWS" ]; then
+         :
+      elif [ -n "$GLES" ]; then
+         HEADLESS_GLES=1 LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+         export HEADLESS_GLES LD_LIBRARY_PATH
+      else
+         LD_PRELOAD=$WORK/libGLESv2.so.2
+         export LD_PRELOAD
+      fi
+      HEADLESS_DIR=. HEADLESS_VMU_OVERLAY=1 \
+         $RUN "$WORK/$FRONTEND" "$CORE" "$VMU_WORK/vmu.gdi" $VFRAMES \
+         reicast_use_real_bios=disabled reicast_threaded_rendering=disabled \
+         reicast_vmu1_screen_display=enabled $EXTRA
+   ) > "$WORK/views-$VIEW_CASE.out" 2> "$WORK/views-$VIEW_CASE.log" || {
+      echo "FAIL: video views ($VIEW_CASE) ended badly" >&2
+      tail -n 20 "$WORK/views-$VIEW_CASE.log" >&2
+      exit 1
+   }
+   unset HEADLESS_VIEWS HEADLESS_AHEAD HEADLESS_OPTION HEADLESS_SAVE HEADLESS_LOAD
+   if [ "$VIEW_CASE" = no_images ]; then
+      grep -q '^headless GL: VMU upload (21 pixels differ from background)' "$WORK/views-$VIEW_CASE.log" || {
+         echo "FAIL: views ($VIEW_CASE): native overlay did not upload the LCD pattern" >&2
+         exit 1
+      }
+   elif grep -q '^headless GL: VMU upload' "$WORK/views-$VIEW_CASE.log"; then
+      echo "FAIL: views ($VIEW_CASE): native overlay uploaded a VMU texture with IMAGES" >&2
+      exit 1
+   fi
+   tr -d '\r' < "$WORK/views-$VIEW_CASE.out" > "$WORK/views.out"
+   case "$VIEW_CASE" in
+      full)
+         grep -q "^views map .* views=1 screens=5\$" "$WORK/views.out" || {
+            echo "FAIL: views ($VIEW_CASE): missing 5-screen map: $(cat "$WORK/views.out")" >&2
+            exit 1
+         }
+         grep -q "^views screen 1 frame=0 state=0 serial=1 hash=af74d1c5 lent=1\$" "$WORK/views.out" || {
+            echo "FAIL: views ($VIEW_CASE): VMU A did not start blank at serial=1: $(cat "$WORK/views.out")" >&2
+            exit 1
+         }
+         grep -q "^views screen 1 frame=[0-9]* state=0 serial=2 hash=dcd5cb46 lent=1\$" "$WORK/views.out" || {
+            echo "FAIL: views ($VIEW_CASE): VMU A did not reach expected top-down hash at serial=2: $(cat "$WORK/views.out")" >&2
+            exit 1
+         }
+         FULL_LENDS=$(sed -n 's/^views summary .* lends=\([0-9]*\) .*/\1/p' "$WORK/views.out")
+         [ -n "$FULL_LENDS" ] && [ "$FULL_LENDS" -ge 2 ] || {
+            echo "FAIL: views ($VIEW_CASE): expected lends >= 2: $(cat "$WORK/views.out")" >&2
+            exit 1
+         }
+         grep -q "^views summary maps=60 lends=$FULL_LENDS s1_serial=2 s1_hash=dcd5cb46 opt_display=0 opt_color=1\$" "$WORK/views.out" || {
+            echo "FAIL: views ($VIEW_CASE): unexpected summary: $(cat "$WORK/views.out")" >&2
+            exit 1
+         }
+         ;;
+      full-ahead)
+         grep -q "^views summary maps=80 lends=$FULL_LENDS s1_serial=2 s1_hash=dcd5cb46 opt_display=0 opt_color=1\$" "$WORK/views.out" || {
+            echo "FAIL: views ($VIEW_CASE): run-ahead changed serial, hash, or lends: $(cat "$WORK/views.out")" >&2
+            exit 1
+         }
+         if grep -q "^views screen 1 frame=[45][0-9] " "$WORK/views.out"; then
+            echo "FAIL: views ($VIEW_CASE): extra VMU A update during run-ahead frames: $(cat "$WORK/views.out")" >&2
+            exit 1
+         fi
+         ;;
+      full-saveload)
+         grep -q "^views screen 1 frame=0 state=0 serial=1 hash=af74d1c5 lent=1\$" "$WORK/views.out" || {
+            echo "FAIL: views ($VIEW_CASE): VMU A did not start blank at serial=1: $(cat "$WORK/views.out")" >&2
+            exit 1
+         }
+         grep -q "^views screen 1 frame=[0-9]* state=0 serial=2 hash=dcd5cb46 lent=1\$" "$WORK/views.out" || {
+            echo "FAIL: views ($VIEW_CASE): VMU A did not reach expected top-down hash at serial=2 before load: $(cat "$WORK/views.out")" >&2
+            exit 1
+         }
+         grep -q "^views screen 1 frame=50 state=0 serial=3 hash=af74d1c5 lent=1\$" "$WORK/views.out" || {
+            echo "FAIL: views ($VIEW_CASE): state load did not revert VMU A to blank at serial=3: $(cat "$WORK/views.out")" >&2
+            exit 1
+         }
+         if grep -q "^views screen 1 frame=5[1-9] " "$WORK/views.out"; then
+            echo "FAIL: views ($VIEW_CASE): extra VMU A update after state load: $(cat "$WORK/views.out")" >&2
+            exit 1
+         fi
+         grep -q "^views summary maps=60 lends=$((FULL_LENDS + 1)) s1_serial=3 s1_hash=af74d1c5 opt_display=0 opt_color=1\$" "$WORK/views.out" || {
+            echo "FAIL: views ($VIEW_CASE): unexpected summary: $(cat "$WORK/views.out")" >&2
+            exit 1
+         }
+         ;;
+      full-color)
+         grep -q "^views screen 1 frame=45 state=0 serial=3 hash=2978a27c lent=1\$" "$WORK/views.out" || {
+            echo "FAIL: views ($VIEW_CASE): Pixel On Color change did not bump serial=3 at frame 45: $(cat "$WORK/views.out")" >&2
+            exit 1
+         }
+         grep -q "^views summary maps=60 lends=$((FULL_LENDS + 1)) s1_serial=3 s1_hash=2978a27c opt_display=0 opt_color=1\$" "$WORK/views.out" || {
+            echo "FAIL: views ($VIEW_CASE): unexpected summary: $(cat "$WORK/views.out")" >&2
+            exit 1
+         }
+         ;;
+      no_images)
+         grep -q "^views summary maps=0 lends=0 s1_serial=0 s1_hash=00000000 opt_display=1 opt_color=1\$" "$WORK/views.out" || {
+            echo "FAIL: views ($VIEW_CASE): expected no_images fallback summary: $(cat "$WORK/views.out")" >&2
+            exit 1
+         }
+         ;;
+   esac
 done
 echo "headless test passed"

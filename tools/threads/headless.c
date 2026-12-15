@@ -123,6 +123,10 @@
  *                    game is loaded: "av WxH aspect A"
  *   HEADLESS_REGION  set: at the end, "region PAL" or "region NTSC", as
  *                    retro_get_region() says
+ *   HEADLESS_VIEWS   "full" or "no_images": handle video views and VMU screen
+ *                    buffers (also enabling v2 core options for visibility checks),
+ *                    validate each map, log screen transitions and print a
+ *                    "views summary ..." line at the end
  *
  * It has to be started with the do-nothing OpenGL library preloaded:
  * headless.sh does all of it.
@@ -185,11 +189,10 @@ static const char *core_error(void)
    return text;
 }
 
-static retro_proc_address_t gl_proc(const char *name)
+static void *gl_symbol(const char *name)
 {
    HMODULE gl = GetModuleHandleA("opengl32.dll");
-   void *fn = gl ? (void *)GetProcAddress(gl, name) : NULL;
-   return fn ? (retro_proc_address_t)fn : (retro_proc_address_t)gl_nothing;
+   return gl ? core_symbol(gl, name) : NULL;
 }
 #else
 static void *core_open(const char *path)
@@ -207,12 +210,17 @@ static const char *core_error(void)
    return dlerror();
 }
 
-static retro_proc_address_t gl_proc(const char *name)
+static void *gl_symbol(const char *name)
 {
-   void *fn = dlsym(RTLD_DEFAULT, name);
-   return fn ? (retro_proc_address_t)fn : (retro_proc_address_t)gl_nothing;
+   return dlsym(RTLD_DEFAULT, name);
 }
 #endif
+
+static retro_proc_address_t gl_proc(const char *name)
+{
+   void *fn = gl_symbol(name);
+   return fn ? (retro_proc_address_t)fn : (retro_proc_address_t)gl_nothing;
+}
 
 static uintptr_t gl_framebuffer(void) { return 0; }
 
@@ -262,6 +270,212 @@ static unsigned frames_shown;
 
 /* HEADLESS_VISIBLE's option: -1 until the core says, then 0 or 1 */
 static int option_shown = -1;
+
+/* HEADLESS_VIEWS: 0 = off, 1 = full (PRESENTS|SCREENS|IMAGES), 2 = no_images */
+static int views_mode;
+static int opt_display = -1;
+static int opt_color = -1;
+static unsigned views_maps;
+static unsigned views_lends;
+static int views_errors;
+static unsigned views_serial[5];
+static unsigned views_state[5];
+static uint32_t views_hash[5];
+static int views_has_hash[5];
+static int views_seen_screen[5];
+static unsigned char views_buf[4][32 * 256];
+static int views_lent_open[4];
+static int views_map_logged;
+
+static void views_fail(const char *fmt, ...)
+{
+   va_list ap;
+
+   views_errors++;
+   fprintf(stderr, "headless: views: ");
+   va_start(ap, fmt);
+   vfprintf(stderr, fmt, ap);
+   va_end(ap);
+   fputc('\n', stderr);
+}
+
+static uint32_t views_hash_xrgb8888(const void *data, size_t pitch)
+{
+   uint32_t h = 2166136261u;
+   unsigned y, x;
+   const unsigned char *base = (const unsigned char *)data;
+
+   for (y = 0; y < 32; y++)
+   {
+      const unsigned char *row = base + (size_t)y * pitch;
+      for (x = 0; x < 48; x++)
+      {
+         uint32_t px;
+         int k;
+         memcpy(&px, row + (size_t)x * 4, 4);
+         for (k = 0; k < 4; k++)
+         {
+            h ^= px & 0xffu;
+            h *= 16777619u;
+            px >>= 8;
+         }
+      }
+   }
+   return h;
+}
+
+static bool views_handle_get_buffer(struct retro_video_screen_buffer *buf)
+{
+   if (views_mode == 2)
+      views_fail("GET_VIDEO_SCREEN_BUFFER called in no_images mode");
+   if (views_mode != 1)
+      return false;
+   if (!buf || buf->screen < 1 || buf->screen > 4 || buf->width != 48
+         || buf->height != 32 || buf->format != RETRO_PIXEL_FORMAT_XRGB8888)
+   {
+      views_fail("bad GET_VIDEO_SCREEN_BUFFER args screen=%u size=%ux%u fmt=%u",
+            buf ? buf->screen : 0u, buf ? buf->width : 0u,
+            buf ? buf->height : 0u, buf ? buf->format : 0u);
+      return false;
+   }
+   /* Fill with sentinel byte and lend padded pitch=256 to catch missed writes or stride bugs */
+   memset(views_buf[buf->screen - 1], 0xA5, sizeof(views_buf[buf->screen - 1]));
+   views_lent_open[buf->screen - 1] = 1;
+   buf->data = views_buf[buf->screen - 1];
+   buf->pitch = 256;
+   views_lends++;
+   return true;
+}
+
+static bool views_handle_set(const struct retro_video_views *v)
+{
+   static const char *const want_names[4] = { "VMU A", "VMU B", "VMU C", "VMU D" };
+   static const unsigned want_anchors[4] = {
+      RETRO_VIDEO_SCREEN_ANCHOR_TOP_LEFT,
+      RETRO_VIDEO_SCREEN_ANCHOR_TOP_RIGHT,
+      RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT,
+      RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT
+   };
+   const unsigned want_flags = RETRO_VIDEO_SCREEN_FLAG_NO_INPUT
+      | RETRO_VIDEO_SCREEN_FLAG_SHARP
+      | RETRO_VIDEO_SCREEN_FLAG_NO_SHADER
+      | RETRO_VIDEO_SCREEN_FLAG_PRIVATE;
+   unsigned s;
+
+   if (!views_mode)
+      return false;
+   views_maps++;
+   if (views_mode == 2)
+   {
+      views_fail("SET_VIDEO_VIEWS called in no_images mode");
+      return false;
+   }
+   if (!v)
+   {
+      views_fail("SET_VIDEO_VIEWS called with NULL");
+      return false;
+   }
+   if (v->num_views != 1 || !v->views || v->views[0].screen != 0
+         || v->views[0].width == 0 || v->views[0].height == 0
+         || v->views[0].eye != RETRO_VIDEO_VIEW_EYE_NONE
+         || v->views[0].aspect_ratio <= 0.0f)
+      views_fail("invalid view 0 in SET_VIDEO_VIEWS (num_views=%u)", v->num_views);
+   if ((v->flags & RETRO_VIDEO_VIEWS_FLAG_SCREENS) == 0 || v->num_screens != 5 || !v->screens)
+   {
+      views_fail("invalid screens header flags=0x%x num_screens=%u", v->flags, v->num_screens);
+      return true;
+   }
+   if (v->screens[0].name != NULL || v->screens[0].flags != 0
+         || v->screens[0].state != RETRO_VIDEO_SCREEN_STATE_ACTIVE
+         || v->screens[0].show != RETRO_VIDEO_SCREEN_SHOW_SHOWN
+         || v->screens[0].image != NULL)
+      views_fail("invalid screen 0 fields");
+   if (v->screens_left_out)
+      *v->screens_left_out = 0;
+   if (!views_map_logged)
+   {
+      printf("views map frame=%d views=%u screens=%u\n", run_frame, v->num_views, v->num_screens);
+      if (getenv("HEADLESS_AV") && v->num_views && v->views)
+         printf("view %ux%u aspect %.4f\n", v->views[0].width,
+               v->views[0].height, v->views[0].aspect_ratio);
+      views_map_logged = 1;
+   }
+   for (s = 1; s < 5; s++)
+   {
+      unsigned p = s - 1;
+      const struct retro_video_screen *sc = &v->screens[s];
+
+      if (!sc->name || strcmp(sc->name, want_names[p]) != 0)
+         views_fail("screen %u name=%s expected=%s", s, sc->name ? sc->name : "(null)", want_names[p]);
+      if (sc->flags != want_flags)
+         views_fail("screen %u flags=0x%x expected=0x%x", s, sc->flags, want_flags);
+      if (sc->show != RETRO_VIDEO_SCREEN_SHOW_HIDDEN)
+         views_fail("screen %u show=%u expected=%u", s, sc->show, (unsigned)RETRO_VIDEO_SCREEN_SHOW_HIDDEN);
+      if (sc->base != 0 || sc->size != 0.25f)
+         views_fail("screen %u base=%u size=%.3f", s, sc->base, (double)sc->size);
+      if (sc->owners != (1u << p))
+         views_fail("screen %u owners=0x%x expected=0x%x", s, sc->owners, 1u << p);
+      if (sc->anchor != want_anchors[p])
+         views_fail("screen %u anchor=%u expected=%u", s, sc->anchor, want_anchors[p]);
+
+      if (sc->state == RETRO_VIDEO_SCREEN_STATE_ACTIVE)
+      {
+         const struct retro_video_screen_image *img = sc->image;
+         int lent = 0;
+
+         if (!img || img->width != 48 || img->height != 32
+               || img->format != RETRO_PIXEL_FORMAT_XRGB8888 || img->serial == 0)
+         {
+            views_fail("screen %u invalid active image", s);
+            continue;
+         }
+         if (img->data != NULL)
+         {
+            if (views_has_hash[s] && img->serial == views_serial[s])
+               views_fail("screen %u non-NULL data with unchanged serial %u", s, img->serial);
+            if (img->pitch < 48 * 4)
+               views_fail("screen %u short pitch %lu", s, (unsigned long)img->pitch);
+            else
+            {
+               lent = (img->data == views_buf[p]) ? 1 : 0;
+               if (!lent)
+                  views_fail("screen %u image->data did not use lent buffer", s);
+               else if (!views_lent_open[p])
+                  views_fail("screen %u reused returned lent buffer", s);
+               views_hash[s] = views_hash_xrgb8888(img->data, img->pitch);
+               views_has_hash[s] = 1;
+               views_lent_open[p] = 0;
+            }
+         }
+         else if (!views_has_hash[s] || img->serial != views_serial[s])
+            views_fail("screen %u NULL data with unseen/changed serial %u", s, img->serial);
+
+         if (!views_seen_screen[s] || views_state[s] != sc->state
+               || views_serial[s] != img->serial || img->data != NULL)
+            printf("views screen %u frame=%d state=%u serial=%u hash=%08x lent=%d\n",
+                  s, run_frame, sc->state, img->serial, (unsigned)views_hash[s], lent);
+         views_seen_screen[s] = 1;
+         views_state[s] = sc->state;
+         views_serial[s] = img->serial;
+      }
+      else if (sc->state == RETRO_VIDEO_SCREEN_STATE_ABSENT)
+      {
+         if (sc->image != NULL)
+            views_fail("screen %u ABSENT has non-NULL image", s);
+         if (!views_seen_screen[s] || views_state[s] != sc->state)
+            printf("views screen %u frame=%d state=%u serial=0 hash=00000000 lent=0\n",
+                  s, run_frame, sc->state);
+         views_seen_screen[s] = 1;
+         views_state[s] = sc->state;
+         views_has_hash[s] = 0;
+         views_serial[s] = 0;
+         views_hash[s] = 0;
+      }
+      else
+         views_fail("screen %u unexpected state %u", s, sc->state);
+   }
+   return true;
+}
 
 static bool environment(unsigned cmd, void *data)
 {
@@ -332,6 +546,13 @@ static bool environment(unsigned cmd, void *data)
          const char *key = getenv("HEADLESS_VISIBLE");
          if (key && d && d->key && !strcmp(d->key, key))
             option_shown = d->visible ? 1 : 0;
+         if (views_mode && d && d->key)
+         {
+            if (!strcmp(d->key, "reicast_vmu1_screen_display"))
+               opt_display = d->visible ? 1 : 0;
+            else if (!strcmp(d->key, "reicast_vmu1_pixel_on_color"))
+               opt_color = d->visible ? 1 : 0;
+         }
          return true;
       }
       case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE:
@@ -357,6 +578,27 @@ static bool environment(unsigned cmd, void *data)
          told_width  = ((const struct retro_game_geometry *)data)->base_width;
          told_height = ((const struct retro_game_geometry *)data)->base_height;
          return true;
+      case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
+         if (!views_mode)
+            return false;
+         if (data)
+            *(unsigned *)data = 2;
+         return true;
+      case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
+      case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL:
+         return views_mode != 0;
+      case RETRO_ENVIRONMENT_GET_VIDEO_VIEWS_STATUS:
+         if (!views_mode)
+            return false;
+         if (data)
+            *(unsigned *)data = RETRO_VIDEO_VIEWS_STATUS_PRESENTS
+               | RETRO_VIDEO_VIEWS_STATUS_SCREENS
+               | (views_mode == 1 ? RETRO_VIDEO_VIEWS_STATUS_IMAGES : 0u);
+         return true;
+      case RETRO_ENVIRONMENT_GET_VIDEO_SCREEN_BUFFER:
+         return views_handle_get_buffer((struct retro_video_screen_buffer *)data);
+      case RETRO_ENVIRONMENT_SET_VIDEO_VIEWS:
+         return views_handle_set((const struct retro_video_views *)data);
       default:
          return false;
    }
@@ -554,7 +796,7 @@ static void ram_tell(int frame, const uint8_t *ram, size_t size)
       static unsigned long drawn_last;
 
       if (!drawn)
-         drawn = (const unsigned long *)dlsym(RTLD_DEFAULT, "headless_gl_drawn");
+         drawn = (const unsigned long *)gl_symbol("headless_gl_drawn");
       if (drawn)
       {
          printf("drawn %d %lu\n", frame, *drawn - drawn_last);
@@ -761,6 +1003,21 @@ int main(int argc, char **argv)
    frames = atoi(argv[3]);
    gles = getenv("HEADLESS_GLES") != NULL;
    skip_every = getenv("HEADLESS_SKIP") ? atoi(getenv("HEADLESS_SKIP")) : 0;
+   {
+      const char *views_env = getenv("HEADLESS_VIEWS");
+      if (views_env && views_env[0] != '\0')
+      {
+         if (strcmp(views_env, "full") == 0)
+            views_mode = 1;
+         else if (strcmp(views_env, "no_images") == 0)
+            views_mode = 2;
+         else
+         {
+            fprintf(stderr, "headless: unknown HEADLESS_VIEWS=%s\n", views_env);
+            return 2;
+         }
+      }
+   }
 
    core = core_open(argv[1]);
    if (!core)
@@ -1129,6 +1386,18 @@ int main(int argc, char **argv)
       /* HEADLESS_REGION: the broadcast standard the core says the machine has now */
       if (getenv("HEADLESS_REGION"))
          printf("region %s\n", retro_get_region() == RETRO_REGION_PAL ? "PAL" : "NTSC");
+      if (views_mode)
+      {
+         printf("views summary maps=%u lends=%u s1_serial=%u s1_hash=%08x opt_display=%d opt_color=%d\n",
+               views_maps, views_lends, views_serial[1], (unsigned)views_hash[1],
+               opt_display, opt_color);
+         if (views_errors)
+         {
+            fprintf(stderr, "headless: %d video views validation error(s)\n", views_errors);
+            fflush(stdout);
+            return 1;
+         }
+      }
       fflush(stdout);
       /* No retro_deinit: the test is over, and a core's shutdown under an
        * OpenGL that does nothing is not what is being tested. */

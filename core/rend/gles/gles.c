@@ -9,6 +9,7 @@
 #include "rend/grow_buf.h"
 #include "ta_decoder_gl.h"
 #include "glprogram_cache.h"
+#include "libretro/lr_views.h"
 
 #ifndef GL_RED
 #define GL_RED                            0x1903
@@ -1815,7 +1816,7 @@ static bool RenderFrame(void)
 	/* VMU/Crosshair code - libretro-specific */
 	if (!is_rtt)
 	{
-		if (settings.System == DC_PLATFORM_DREAMCAST)
+		if (settings.System == DC_PLATFORM_DREAMCAST && !lr_views_active())
 		{
 			for ( vmu_screen_number = 0 ; vmu_screen_number < 4 ; vmu_screen_number++)
 				if ( vmu_screen_params[vmu_screen_number].vmu_screen_display )

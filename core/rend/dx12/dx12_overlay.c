@@ -16,6 +16,7 @@
 */
 #include "dx12_overlay.h"
 #include <string.h>
+#include "libretro/lr_views.h"
 
 typedef struct overlay_picture
 {
@@ -101,12 +102,18 @@ void dx12_overlay_prepare(void)
 	for (i = 0; i < 4; i++)
 	{
 		vmu_screen_params_t *param = &vmu_screen_params[i];
-		/* a new picture from the game, if there is one */
-		const bool changed = vmu_lcd_refresh(i);
 		u8 *dst = scratch;
 		const u8 *src;
+		bool changed;
 
-		if (!param->vmu_screen_display || vmu_lcd_pixels(i) == NULL)
+		if (lr_views_active() || !param->vmu_screen_display)
+		{
+			vmus[i].shown = false;
+			continue;
+		}
+		/* a new picture from the game, if there is one */
+		changed = vmu_lcd_refresh(i);
+		if (vmu_lcd_pixels(i) == NULL)
 		{
 			vmus[i].shown = false;
 			continue;

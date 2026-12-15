@@ -7,6 +7,7 @@
 #include "rend/gles/ta_decoder_gl.h"
 #include "rend/ta_gpu.h"
 #include "rend/gles/glprogram_cache.h"
+#include "libretro/lr_views.h"
 
 gl4_ctx gl4;
 
@@ -1039,7 +1040,7 @@ static bool RenderFrame(void)
 	/* VMU/Crosshair code - libretro-specific */
 	if (!is_rtt)
 	{
-		if (settings.System == DC_PLATFORM_DREAMCAST)
+		if (settings.System == DC_PLATFORM_DREAMCAST && !lr_views_active())
 		{
 			for ( vmu_screen_number = 0 ; vmu_screen_number < 4 ; vmu_screen_number++)
 				if ( vmu_screen_params[vmu_screen_number].vmu_screen_display )
