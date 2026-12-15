@@ -189,11 +189,10 @@ static const char *core_error(void)
    return text;
 }
 
-static retro_proc_address_t gl_proc(const char *name)
+static void *gl_symbol(const char *name)
 {
    HMODULE gl = GetModuleHandleA("opengl32.dll");
-   void *fn = gl ? (void *)GetProcAddress(gl, name) : NULL;
-   return fn ? (retro_proc_address_t)fn : (retro_proc_address_t)gl_nothing;
+   return gl ? core_symbol(gl, name) : NULL;
 }
 #else
 static void *core_open(const char *path)
@@ -211,12 +210,17 @@ static const char *core_error(void)
    return dlerror();
 }
 
-static retro_proc_address_t gl_proc(const char *name)
+static void *gl_symbol(const char *name)
 {
-   void *fn = dlsym(RTLD_DEFAULT, name);
-   return fn ? (retro_proc_address_t)fn : (retro_proc_address_t)gl_nothing;
+   return dlsym(RTLD_DEFAULT, name);
 }
 #endif
+
+static retro_proc_address_t gl_proc(const char *name)
+{
+   void *fn = gl_symbol(name);
+   return fn ? (retro_proc_address_t)fn : (retro_proc_address_t)gl_nothing;
+}
 
 static uintptr_t gl_framebuffer(void) { return 0; }
 
@@ -792,7 +796,7 @@ static void ram_tell(int frame, const uint8_t *ram, size_t size)
       static unsigned long drawn_last;
 
       if (!drawn)
-         drawn = (const unsigned long *)dlsym(RTLD_DEFAULT, "headless_gl_drawn");
+         drawn = (const unsigned long *)gl_symbol("headless_gl_drawn");
       if (drawn)
       {
          printf("drawn %d %lu\n", frame, *drawn - drawn_last);

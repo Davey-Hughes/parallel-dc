@@ -707,11 +707,13 @@ done
 # pitch) buffers, flips rows top-down into XRGB8888, stays steady across
 # run-ahead reloads, reverts across state save/load, bumps serial when Pixel On
 # Color changes, and hides VMU layout options while keeping colour options
-# visible; under no_images it emits no map and leaves both layout and colour
-# options visible for overlay fallback.
+# visible. The native overlay is enabled in both modes: full must suppress
+# its GL texture uploads, and no_images must upload the disc's LCD pattern
+# while emitting no map and leaving both layout and colour options visible.
 echo "== headless: video views and VMU image screens"
-mkdir -p "$WORK/vmu"
-python3 "$T/live_disc.py" "$WORK/vmu/vmu.gdi" --vmu
+WORK=$(cd "$WORK" && pwd)
+VMU_WORK=$(mktemp -d "$WORK/vmu.XXXXXX")
+python3 "$T/live_disc.py" "$VMU_WORK/vmu.gdi" --vmu
 FULL_LENDS=
 for VIEW_CASE in full full-ahead full-saveload full-color no_images; do
    unset HEADLESS_RESET HEADLESS_SWAP HEADLESS_SAVE HEADLESS_LOAD HEADLESS_OPTION HEADLESS_OPTION2 HEADLESS_SKIP HEADLESS_AHEAD HEADLESS_VIEWS
@@ -738,30 +740,42 @@ for VIEW_CASE in full full-ahead full-saveload full-color no_images; do
          export HEADLESS_VIEWS HEADLESS_OPTION
          ;;
       no_images)
-         VFRAMES=40
          HEADLESS_VIEWS=no_images
          export HEADLESS_VIEWS
          ;;
    esac
-   if [ -n "$WINDOWS" ]; then
-      :
-   elif [ -n "$GLES" ]; then
-      HEADLESS_GLES=1 LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
-      export HEADLESS_GLES LD_LIBRARY_PATH
-   else
-      LD_PRELOAD=$WORK/libGLESv2.so.2
-      export LD_PRELOAD
-   fi
-   rm -f "$WORK/dir/dc/vmu_save_"*.bin
-   HEADLESS_DIR=$WORK/dir \
-      $RUN "$WORK/$FRONTEND" "$CORE" "$WORK/vmu/vmu.gdi" $VFRAMES \
-      reicast_use_real_bios=disabled reicast_threaded_rendering=disabled $EXTRA \
-      > "$WORK/views-$VIEW_CASE.out" 2> "$WORK/views-$VIEW_CASE.log" || {
+   mkdir "$VMU_WORK/$VIEW_CASE"
+   (
+      # A relative save path works without translating a host path for Wine.
+      cd "$VMU_WORK/$VIEW_CASE" || exit 1
+      if [ -n "$WINDOWS" ]; then
+         :
+      elif [ -n "$GLES" ]; then
+         HEADLESS_GLES=1 LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+         export HEADLESS_GLES LD_LIBRARY_PATH
+      else
+         LD_PRELOAD=$WORK/libGLESv2.so.2
+         export LD_PRELOAD
+      fi
+      HEADLESS_DIR=. HEADLESS_VMU_OVERLAY=1 \
+         $RUN "$WORK/$FRONTEND" "$CORE" "$VMU_WORK/vmu.gdi" $VFRAMES \
+         reicast_use_real_bios=disabled reicast_threaded_rendering=disabled \
+         reicast_vmu1_screen_display=enabled $EXTRA
+   ) > "$WORK/views-$VIEW_CASE.out" 2> "$WORK/views-$VIEW_CASE.log" || {
       echo "FAIL: video views ($VIEW_CASE) ended badly" >&2
       tail -n 20 "$WORK/views-$VIEW_CASE.log" >&2
       exit 1
    }
-   unset LD_PRELOAD HEADLESS_VIEWS HEADLESS_AHEAD HEADLESS_OPTION HEADLESS_SAVE HEADLESS_LOAD
+   unset HEADLESS_VIEWS HEADLESS_AHEAD HEADLESS_OPTION HEADLESS_SAVE HEADLESS_LOAD
+   if [ "$VIEW_CASE" = no_images ]; then
+      grep -q '^headless GL: VMU upload (21 pixels differ from background)' "$WORK/views-$VIEW_CASE.log" || {
+         echo "FAIL: views ($VIEW_CASE): native overlay did not upload the LCD pattern" >&2
+         exit 1
+      }
+   elif grep -q '^headless GL: VMU upload' "$WORK/views-$VIEW_CASE.log"; then
+      echo "FAIL: views ($VIEW_CASE): native overlay uploaded a VMU texture with IMAGES" >&2
+      exit 1
+   fi
    tr -d '\r' < "$WORK/views-$VIEW_CASE.out" > "$WORK/views.out"
    case "$VIEW_CASE" in
       full)
